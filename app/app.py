@@ -658,9 +658,15 @@ def render_step1_upload():
             st.caption(
                 f"用章/用印模板首行即列头，只需填明细列表；"
                 f"用印主体需填写：{'、'.join(seal_option_labels(SEAL_KIND_OPTION_SUFFIXES[kind_id]))}；"
-                "合同/证明份数默认 4 份，可按需修改。"
+                "合同/文件份数默认 4 份，可按需修改。"
             )
             st.caption("用章事由提交时按明细自动生成（人数、份数），步骤 2 中可修改；备注在步骤 3 填写。")
+            if st.session_state.approval_kind == "seal_terminate_cert":
+                st.caption(
+                    "解除（终止）劳动合同证明书：「用章文件类型」列可填 "
+                    "证明书 / 告知书 / 经济补偿协议（一行可多选，如「证明书、告知书」）；"
+                    "省略该列或留空时按「解除（终止）劳动合同证明书」提交。"
+                )
             if st.session_state.approval_kind == "seal_reseal":
                 st.caption("补签合同：合同开始/结束时间填写日期（如 2026-01-01），期限天数自动计算；每行需填写补签原因。")
             if st.session_state.approval_kind == "seal_contract_batch":
@@ -938,9 +944,13 @@ def _build_preview_data(kind, sheet):
             item = {
                 "序号": row.serial or str(i),
                 "派遣员工姓名": row.name,
-                sheet.copies_label: row.copies,
-                sheet.option_label: row.option_text,
             }
+            if kind == "seal_terminate_cert":
+                # 2026-12-02 线上模板新增行级多选「用章文件类型」；
+                # 旧 Excel 无该列时解析默认证明书，此处展示规范文本。
+                item["用章文件类型"] = "、".join(row.doc_type_texts)
+            item[sheet.copies_label] = row.copies
+            item[sheet.option_label] = row.option_text
             if kind == "seal_reseal":
                 item["合同开始时间"] = row.start_date[:10] if row.start_date else ""
                 item["合同结束时间"] = row.end_date[:10] if row.end_date else ""
@@ -1384,8 +1394,10 @@ def main():
         st.title("解除（终止）劳动合同证明书用印申请提交工具（批量）")
         st.markdown(
             "上传解除（终止）劳动合同证明书用印明细表，每个文件生成一个独立审批单，"
-            "表内每行一位员工（含证明份数、用印主体）。"
-            "该流程仅限解除（终止）劳动合同证明书使用，其他文件勿用。"
+            "表内每行一位员工（含用章文件类型、文件份数、用印主体）。"
+            "用章文件类型可选：解除（终止）劳动合同证明书、解除劳动合同告知书、"
+            "经济补偿协议书（一行可多选）；该流程仅限上述解除（终止）劳动合同"
+            "相关文件使用，其他文件勿用。"
         )
     elif kind == "seal_contract_batch":
         st.title("新签/续签派遣员工合同批量用章用印申请提交工具（批量）")

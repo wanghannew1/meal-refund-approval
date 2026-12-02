@@ -56,11 +56,13 @@ class TestBatchWidgetStateCleanup:
 from app.form_builder import (
     SEAL_ATTACHMENT,
     SEAL_DETAIL_LIST,
+    SEAL_DOC_TYPE_OPTION_VALUES,
     SEAL_ENTITY_OPTION_VALUES,
     SEAL_REASON,
     SEAL_REMARK,
     SEAL_ROW_COPIES,
     SEAL_ROW_DATE_INTERVAL,
+    SEAL_ROW_DOC_TYPES,
     SEAL_ROW_ID_COPIES,
     SEAL_ROW_NAME,
     SEAL_ROW_OPTION,
@@ -68,6 +70,7 @@ from app.form_builder import (
     build_seal_contract_batch_form_widgets,
     build_seal_reseal_form_widgets,
     build_seal_terminate_cert_form_widgets,
+    resolve_seal_doc_type_texts,
     resolve_seal_option_value,
     seal_option_labels,
 )
@@ -115,12 +118,29 @@ def _make_reseal_xlsx(
     wb.save(path)
 
 
-def _make_term_xlsx(path: Path, *, seal: str = "吉林分公司公章", copies=2) -> None:
+def _make_term_xlsx(
+    path: Path,
+    *,
+    seal: str = "吉林分公司公章",
+    copies=2,
+    doc_types: list[str] | None = None,
+    legacy: bool = False,
+) -> None:
+    """默认生成含「用章文件类型」列的新模板；legacy=True 复刻旧表
+    （无该列，解析应默认证明书并提示警告）。"""
+    headers = ["序号", "派遣员工姓名", "文件份数", "用印主体"]
+    if not legacy:
+        headers.insert(2, "用章文件类型")
     wb = openpyxl.Workbook()
     ws = wb.active
-    ws.append(["序号", "派遣员工姓名", "证明份数", "用印主体"])
+    ws.append(headers)
+    cell_types = doc_types or ["解除（终止）劳动合同证明书"]
     for serial, name in [("1", "李四"), ("2", "王五")]:
-        ws.append([int(serial), name, copies, seal])
+        row = [int(serial), name]
+        if not legacy:
+            row.append("、".join(cell_types))
+        row += [copies, seal]
+        ws.append(row)
     wb.save(path)
 
 
@@ -279,11 +299,52 @@ class TestParseSealTerminateCert:
         row = sheet.rows[0]
         assert row.name == "李四"
         assert row.copies == 2
+        assert row.doc_type_texts == ("解除（终止）劳动合同证明书",)
         assert row.option_value == SEAL_ENTITY_OPTION_VALUES["吉林分公司"]
         assert row.start_date == "" and row.end_date == ""
         assert row.reason == "" and row.id_copy_copies == ""
-        assert sheet.copies_label == "证明份数"
+        assert sheet.copies_label == "文件份数"
         assert sheet.warnings == []
+
+    def test_doc_types_multi(self, tmp_path: Path):
+        """一行可填多个文件类型（顿号等分隔），按出现顺序保留。"""
+        path = tmp_path / "multi.xlsx"
+        _make_term_xlsx(path, doc_types=["证明书", "告知书", "经济补偿协议"])
+        sheet = parse_seal_terminate_cert_excel(path)
+        assert sheet.rows[0].doc_type_texts == (
+            "解除（终止）劳动合同证明书",
+            "解除劳动合同告知书",
+            "经济补偿协议书",
+        )
+        assert sheet.warnings == []
+
+    def test_legacy_no_column_defaults_with_warning(self, tmp_path: Path):
+        """旧表无「用章文件类型」列：默认证明书并提示警告。"""
+        path = tmp_path / "legacy.xlsx"
+        _make_term_xlsx(path, legacy=True)
+        sheet = parse_seal_terminate_cert_excel(path)
+        assert all(
+            r.doc_type_texts == ("解除（终止）劳动合同证明书",)
+            for r in sheet.rows
+        )
+        assert sheet.warnings == ["未找到用章文件类型列，全部行已默认「解除（终止）劳动合同证明书」"]
+
+    def test_blank_doc_type_cell_defaults_with_warning(self, tmp_path: Path):
+        path = tmp_path / "blank.xlsx"
+        wb = openpyxl.Workbook()
+        ws = wb.active
+        ws.append(["序号", "派遣员工姓名", "用章文件类型", "文件份数", "用印主体"])
+        ws.append([1, "李四", None, 2, "吉林分公司公章"])
+        wb.save(path)
+        sheet = parse_seal_terminate_cert_excel(path)
+        assert sheet.rows[0].doc_type_texts == ("解除（终止）劳动合同证明书",)
+        assert sheet.warnings == ["第2行用章文件类型为空，已默认「解除（终止）劳动合同证明书」"]
+
+    def test_unknown_doc_type_rejected(self, tmp_path: Path):
+        path = tmp_path / "unknown.xlsx"
+        _make_term_xlsx(path, doc_types=["离职证明"])
+        with pytest.raises(ValueError, match="用章文件类型无法识别"):
+            parse_seal_terminate_cert_excel(path)
 
 
 # ── Parser: 新签／续签批量 ───────────────────────────────────────────
@@ -335,9 +396,15 @@ class TestDetectSealKind:
     """盲传识别：按表头列签名判定文件属于哪个流程（三者互斥）。"""
 
     def test_fixtures_detected(self, reseal_xlsx, term_xlsx, batch_xlsx):
+        """term 夹具含「用章文件类型」列（新模板），仍识别为解除流程。"""
         assert detect_seal_kind(reseal_xlsx) == "seal_reseal"
         assert detect_seal_kind(term_xlsx) == "seal_terminate_cert"
         assert detect_seal_kind(batch_xlsx) == "seal_contract_batch"
+
+    def test_multi_doc_types_detected(self, tmp_path: Path):
+        path = tmp_path / "multi.xlsx"
+        _make_term_xlsx(path, doc_types=["证明书", "告知书"])
+        assert detect_seal_kind(path) == "seal_terminate_cert"
 
     def test_shipped_templates_detected(self):
         assert detect_seal_kind(RESEAL_TEMPLATE) == "seal_reseal"
@@ -579,6 +646,66 @@ class TestResolveSealOptionValue:
         ]
 
 
+class TestResolveSealDocTypeTexts:
+    """用章文件类型（checkboxV2 多选）单元格文本解析。"""
+
+    def test_canonical_texts(self):
+        for text in SEAL_DOC_TYPE_OPTION_VALUES:
+            assert resolve_seal_doc_type_texts(text) == [text]
+
+    def test_common_aliases(self):
+        assert resolve_seal_doc_type_texts("证明书") == [
+            "解除（终止）劳动合同证明书"
+        ]
+        assert resolve_seal_doc_type_texts("告知书") == ["解除劳动合同告知书"]
+        assert resolve_seal_doc_type_texts("经济补偿协议") == ["经济补偿协议书"]
+        assert resolve_seal_doc_type_texts("补偿协议书") == ["经济补偿协议书"]
+        # 全角括号写成半角、缺「（终止）」均兼容
+        assert resolve_seal_doc_type_texts("解除(终止)劳动合同证明书") == [
+            "解除（终止）劳动合同证明书"
+        ]
+        assert resolve_seal_doc_type_texts("解除劳动合同证明书") == [
+            "解除（终止）劳动合同证明书"
+        ]
+
+    def test_multi_value_separators(self):
+        assert resolve_seal_doc_type_texts("证明书、告知书") == [
+            "解除（终止）劳动合同证明书",
+            "解除劳动合同告知书",
+        ]
+        assert resolve_seal_doc_type_texts("证明书，补偿协议") == [
+            "解除（终止）劳动合同证明书",
+            "经济补偿协议书",
+        ]
+        assert resolve_seal_doc_type_texts("证明书/告知书＋经济补偿协议") == [
+            "解除（终止）劳动合同证明书",
+            "解除劳动合同告知书",
+            "经济补偿协议书",
+        ]
+
+    def test_whitespace_and_dedup(self):
+        assert resolve_seal_doc_type_texts(" 证明书 、 告知书 ") == [
+            "解除（终止）劳动合同证明书",
+            "解除劳动合同告知书",
+        ]
+        assert resolve_seal_doc_type_texts("证明书、解除（终止）劳动合同证明书") == [
+            "解除（终止）劳动合同证明书"
+        ]
+
+    def test_unknown_rejected_listing_options(self):
+        with pytest.raises(ValueError, match="经济补偿协议书"):
+            resolve_seal_doc_type_texts("离职证明")
+
+    def test_ambiguous_rejected(self):
+        # 单字「书」同时命中三个选项 → 无法唯一确定，拒绝
+        with pytest.raises(ValueError, match="用章文件类型无法识别"):
+            resolve_seal_doc_type_texts("书")
+
+    def test_empty_rejected(self):
+        with pytest.raises(ValueError, match="用章文件类型为空"):
+            resolve_seal_doc_type_texts("、")
+
+
 # ── Form builders ────────────────────────────────────────────────────
 
 class TestBuildSealReseal:
@@ -625,6 +752,7 @@ class TestBuildSealReseal:
 
 class TestBuildSealTerminateCert:
     def test_structure(self, term_xlsx: Path):
+        """2026-12-02 起明细行 4 个子控件：姓名→用章文件类型→份数→主体。"""
         sheet = parse_seal_terminate_cert_excel(term_xlsx)
         widgets = build_seal_terminate_cert_form_widgets(sheet, file_code="FAKE")
         assert [w["id"] for w in widgets] == [
@@ -632,12 +760,30 @@ class TestBuildSealTerminateCert:
         ]
         row = widgets[1]["value"][0]
         assert [c["id"] for c in row] == [
-            SEAL_ROW_NAME, SEAL_ROW_COPIES, SEAL_ROW_OPTION,
+            SEAL_ROW_NAME, SEAL_ROW_DOC_TYPES, SEAL_ROW_COPIES, SEAL_ROW_OPTION,
         ]
-        assert row[1]["value"] == 2
-        assert row[2]["value"] == SEAL_ENTITY_OPTION_VALUES["吉林分公司"]
+        doc_types = row[1]
+        assert doc_types["type"] == "checkboxV2"
+        # checkboxV2 传选项 value 列表
+        assert doc_types["value"] == [
+            SEAL_DOC_TYPE_OPTION_VALUES["解除（终止）劳动合同证明书"]
+        ]
+        assert row[2]["value"] == 2
+        assert row[3]["value"] == SEAL_ENTITY_OPTION_VALUES["吉林分公司"]
         assert SEAL_ROW_DATE_INTERVAL not in [c["id"] for c in row]
         json.dumps(widgets, ensure_ascii=False)
+
+    def test_multi_doc_types_value_order(self, tmp_path: Path):
+        """多选按 Excel 出现顺序生成 value 列表。"""
+        path = tmp_path / "multi.xlsx"
+        _make_term_xlsx(path, doc_types=["告知书", "证明书"])
+        sheet = parse_seal_terminate_cert_excel(path)
+        widgets = build_seal_terminate_cert_form_widgets(sheet, file_code="FAKE")
+        value = widgets[1]["value"][0][1]["value"]
+        assert value == [
+            SEAL_DOC_TYPE_OPTION_VALUES["解除劳动合同告知书"],
+            SEAL_DOC_TYPE_OPTION_VALUES["解除（终止）劳动合同证明书"],
+        ]
 
 
 class TestBuildSealContractBatch:
@@ -676,7 +822,16 @@ class TestShippedSealTemplates:
         assert len(sheet.rows) == 4
         assert sheet.total_copies == 16  # 4 行 × 默认 4 份
         assert all(r.copies == 4 for r in sheet.rows)
-        assert sheet.reason == "解除劳动合同证明书用印，共4人，证明份数合计16份"
+        # 前 3 行仅证明书，第 4 行演示多选（告知书+经济补偿协议书）
+        assert all(
+            "解除（终止）劳动合同证明书" in r.doc_type_texts for r in sheet.rows[:3]
+        )
+        assert sheet.rows[3].doc_type_texts == (
+            "解除劳动合同告知书",
+            "经济补偿协议书",
+        )
+        # 含非证明书文件类型 → 事由改用通用文案
+        assert sheet.reason == "解除（终止）劳动合同文件用印，共4人，文件份数合计16份"
         assert sheet.warnings == []
 
     def test_batch_template_parses_cleanly(self):
@@ -700,7 +855,7 @@ class TestShippedSealTemplates:
     def test_builders_accept_templates(self):
         cases = [
             (build_seal_reseal_form_widgets, parse_seal_reseal_excel, RESEAL_TEMPLATE, SEAL_ROW_DATE_INTERVAL),
-            (build_seal_terminate_cert_form_widgets, parse_seal_terminate_cert_excel, TERM_TEMPLATE, None),
+            (build_seal_terminate_cert_form_widgets, parse_seal_terminate_cert_excel, TERM_TEMPLATE, SEAL_ROW_DOC_TYPES),
             (build_seal_contract_batch_form_widgets, parse_seal_contract_batch_excel, BATCH_TEMPLATE, SEAL_ROW_ID_COPIES),
         ]
         for builder, parser, path, extra_id in cases:

@@ -629,6 +629,11 @@ def build_meal2_form_widgets(
 # radioV2 的 value 必须传选项 value（非选项文本），映射见
 # SEAL_ENTITY_OPTION_VALUES；dateInterval 的 value 为
 # {start, end(RFC3339), interval(天)} 对象。
+# 2026-12-02 线上核实（仅解除流程模板调整）：明细表新增行级必填多选
+# 「用章文件类型」checkboxV2（widget17961914808760001，位于姓名之后、
+# 份数之前），选项 3 个、value 见 SEAL_DOC_TYPE_OPTION_VALUES；
+# 份数控件显示名 证明份数 → 文件份数（ID 未变）。checkboxV2 的 value
+# 传选项 value 列表（与 radioV2 单值对应）。
 # ═══════════════════════════════════════════════════════════════════════
 
 import re as _re
@@ -638,6 +643,7 @@ SEAL_DETAIL_LIST = "widget17954194453400001"       # 明细 fieldList（3 表共
 SEAL_ROW_NAME = "widget17954194530910001"          # 派遣员工姓名 input
 SEAL_ROW_COPIES = "widget17954194884670001"        # 合同份数/证明份数 number
 SEAL_ROW_OPTION = "widget17953432091600001"        # 用印主体 radioV2
+SEAL_ROW_DOC_TYPES = "widget17961914808760001"     # 解除：用章文件类型 checkboxV2（2026-12-02 新增）
 SEAL_ROW_DATE_INTERVAL = "widget17955967811230001"  # 补签：合同起止 dateInterval
 SEAL_ROW_REASON = "widget17955969605740001"        # 补签：补签原因 textarea
 SEAL_ROW_ID_COPIES = "widget17954195767570001"     # 新签：身份证复印件盖公章份数 input
@@ -693,6 +699,69 @@ def resolve_seal_option_value(text: str, suffix: str = "公章") -> str:
             return value
     allowed = "、".join(seal_option_labels(suffix))
     raise ValueError(f"{SEAL_OPTION_LABEL}无法识别：{text}（可选：{allowed}）")
+
+
+# ── 解除流程：用章文件类型（checkboxV2 多选，2026-12-02 线上新增）───
+# 选项文本 → 选项 value（2026-12-02 线上核实）。
+SEAL_DOC_TYPE_LABEL = "用章文件类型"
+
+SEAL_DOC_TYPE_OPTION_VALUES: dict[str, str] = {
+    "解除（终止）劳动合同证明书": "mx5q14q4-aupwkufcczm-0",
+    "解除劳动合同告知书": "mx5q7os2-z0ny621y9qf-1",
+    "经济补偿协议书": "mx5q7os2-bfxlbuie7to-3",
+}
+
+# Excel 单元格内多个文件类型的分隔符（顿号/逗号/分号/斜杠/加号/竖线/空白）。
+_DOC_TYPE_SPLIT_RE = _re.compile(r"[、，,；;／/＋+|\s]+")
+
+# Excel 常见简写 → 规范选项文本（精确匹配优先，再做包含匹配兜底）。
+_DOC_TYPE_ALIASES: dict[str, str] = {
+    "证明书": "解除（终止）劳动合同证明书",
+    "解除（终止）劳动合同证明": "解除（终止）劳动合同证明书",
+    "解除(终止)劳动合同证明书": "解除（终止）劳动合同证明书",
+    "解除劳动合同证明书": "解除（终止）劳动合同证明书",
+    "告知书": "解除劳动合同告知书",
+    "解除劳动合同告知": "解除劳动合同告知书",
+    "经济补偿协议": "经济补偿协议书",
+    "补偿协议": "经济补偿协议书",
+}
+
+
+def resolve_seal_doc_type_texts(text: str) -> list[str]:
+    """把 Excel「用章文件类型」单元格解析为规范选项文本列表。
+
+    单元格可含多个类型（以 、，,；;／/＋+ 或空白分隔），支持常见简写
+    （证明书 / 告知书 / 经济补偿协议 等）。无法识别的写法抛 ValueError
+    并列出全部合法选项文本；重复写法自动去重（保持出现顺序）。
+    选项 value 由调用方按 SEAL_DOC_TYPE_OPTION_VALUES 映射。
+    """
+    raw = str(text)
+    tokens: list[str] = []
+    for part in _DOC_TYPE_SPLIT_RE.split(raw):
+        token = _re.sub(r"\s+", "", part)
+        if token and token not in tokens:
+            tokens.append(token)
+    if not tokens:
+        raise ValueError(f"{SEAL_DOC_TYPE_LABEL}为空")
+
+    texts: list[str] = []
+    for token in tokens:
+        canonical = _DOC_TYPE_ALIASES.get(token)
+        if canonical is None:
+            # 兜底：与规范文本唯一包含匹配（如「（终止）劳动合同证明书」）。
+            hits = [
+                t for t in SEAL_DOC_TYPE_OPTION_VALUES
+                if token in t or t in token
+            ]
+            canonical = hits[0] if len(hits) == 1 else None
+        if canonical is None:
+            allowed = "、".join(SEAL_DOC_TYPE_OPTION_VALUES)
+            raise ValueError(
+                f"{SEAL_DOC_TYPE_LABEL}无法识别：{token}（可选：{allowed}）"
+            )
+        if canonical not in texts:
+            texts.append(canonical)
+    return texts
 
 
 def build_seal_reseal_form_widgets(
@@ -762,8 +831,11 @@ def build_seal_terminate_cert_form_widgets(
 ) -> list[dict]:
     """Build widgets for 解除（终止）劳动合同证明书用印申请.
 
-    Detail rows carry exactly 3 children in definition order:
-    派遣员工姓名 (input) → 证明份数 (number) → 用印主体 (radioV2).
+    Detail rows carry exactly 4 children in definition order (the
+    用章文件类型 checkbox was added to the live form on 2026-12-02):
+    派遣员工姓名 (input) → 用章文件类型 (checkboxV2, multi-select,
+    value = list of option values) → 文件份数 (number) → 用印主体
+    (radioV2).
 
     Args:
         sheet: Parsed terminate-certificate sheet.
@@ -780,6 +852,13 @@ def build_seal_terminate_cert_form_widgets(
         detail_rows.append(
             [
                 {"id": SEAL_ROW_NAME, "type": "input", "value": row.name},
+                {
+                    "id": SEAL_ROW_DOC_TYPES,
+                    "type": "checkboxV2",
+                    "value": [
+                        SEAL_DOC_TYPE_OPTION_VALUES[t] for t in row.doc_type_texts
+                    ],
+                },
                 {"id": SEAL_ROW_COPIES, "type": "number", "value": row.copies},
                 {"id": SEAL_ROW_OPTION, "type": "radioV2", "value": row.option_value},
             ]

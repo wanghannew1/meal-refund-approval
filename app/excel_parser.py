@@ -1480,6 +1480,9 @@ def parse_insurance_excel(
 # Excel 只需一张明细列表：首行即列头，序号列可选，每个文件对应一个审批实例。
 # 用章事由不来自 Excel：解析后按人数/份数自动生成，界面可再修改；
 # 备注也在界面填写。表头按列名识别（列序随意），故表前有说明行也不影响。
+# 2026-12-02 线上模板调整：解除流程明细表新增行级必填多选「用章文件
+# 类型」（checkboxV2），Excel 对应「用章文件类型」列（可多选、可省略，
+# 省略/留空默认证明书并提示警告）；份数列显示名 证明份数→文件份数。
 # ═══════════════════════════════════════════════════════════════════════
 
 
@@ -1498,6 +1501,8 @@ class SealDetailRow:
         interval_days: 合同期限天数（由起止时间计算，仅补签流程非空）。
         reason: 补签原因（仅补签流程非空）。
         id_copy_copies: 身份证复印件盖公章份数（仅新签流程非空，input 控件）。
+        doc_type_texts: 用章文件类型规范文本列表（仅解除流程非空，
+            checkboxV2 多选；Excel 无该列时默认为证明书单项）。
     """
 
     serial: str
@@ -1510,6 +1515,7 @@ class SealDetailRow:
     interval_days: str = ""
     reason: str = ""
     id_copy_copies: str = ""
+    doc_type_texts: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -1546,7 +1552,8 @@ def _resolve_seal_header(cell_value: object) -> str | None:
         serial:    序号
         name:      姓名 / 派遣员工姓名 / 员工姓名
         id_copies: 同时含「身份证」和「份数」（身份证复印件盖公章份数）
-        copies:    含「份数」（合同份数 / 证明份数）
+        copies:    含「份数」（合同份数 / 证明份数 / 文件份数）
+        doc_type:  含「文件类型」（用章文件类型，仅解除流程 2026-12-02 新增）
         option:    含「印章」或「主体」（用印主体；旧表头 印章类型/签约主体 兼容）
         start:     含「开始」（合同开始时间）
         end:       含「结束」（合同结束时间）
@@ -1565,6 +1572,8 @@ def _resolve_seal_header(cell_value: object) -> str | None:
         return "id_copies"
     if "份数" in text:
         return "copies"
+    if "文件类型" in text:
+        return "doc_type"
     if "印章" in text or "主体" in text:
         return "option"
     if "开始" in text:
@@ -1583,7 +1592,14 @@ def _auto_seal_reason(kind: str, rows: list[SealDetailRow]) -> str:
     if kind == "seal_reseal":
         return f"补签派遣员工合同用章，共{n}人，合同份数合计{total}份"
     if kind == "seal_terminate_cert":
-        return f"解除劳动合同证明书用印，共{n}人，证明份数合计{total}份"
+        # 全部行仅证明书时沿用既有事由文案；含告知书/经济补偿协议书
+        # 等多文件类型时改用通用文案（2026-12-02 模板新增文件类型列）。
+        from app.form_builder import SEAL_DOC_TYPE_OPTION_VALUES
+
+        cert = next(iter(SEAL_DOC_TYPE_OPTION_VALUES))
+        if all(r.doc_type_texts == (cert,) for r in rows):
+            return f"解除劳动合同证明书用印，共{n}人，证明份数合计{total}份"
+        return f"解除（终止）劳动合同文件用印，共{n}人，文件份数合计{total}份"
     return f"新签/续签派遣员工劳动合同批量用章用印，共{n}人，合同份数合计{total}份"
 
 
@@ -1644,12 +1660,13 @@ def _parse_seal_copies(value: object, row_no: int, label: str) -> int:
 class _SealParseSpec:
     """单个用章/用印流程的解析规格。"""
 
-    copies_label: str      # 合同份数 / 证明份数
+    copies_label: str      # 合同份数 / 文件份数
     option_label: str      # 用印主体
     required: frozenset    # 表头必须出现的规范字段
     has_dates: bool        # 是否解析合同起止时间（补签流程）
     has_reason: bool       # 是否解析补签原因列（补签流程）
     has_id_copies: bool    # 是否解析身份证复印件盖公章份数列（新签流程）
+    has_doc_types: bool    # 是否解析用章文件类型列（解除流程；可省略→默认证明书）
 
 
 _SEAL_SPECS: dict[str, _SealParseSpec] = {
@@ -1660,14 +1677,16 @@ _SEAL_SPECS: dict[str, _SealParseSpec] = {
         has_dates=True,
         has_reason=True,
         has_id_copies=False,
+        has_doc_types=False,
     ),
     "seal_terminate_cert": _SealParseSpec(
-        copies_label="证明份数",
+        copies_label="文件份数",
         option_label="用印主体",
         required=frozenset({"name", "copies", "option"}),
         has_dates=False,
         has_reason=False,
         has_id_copies=False,
+        has_doc_types=True,
     ),
     "seal_contract_batch": _SealParseSpec(
         copies_label="合同份数",
@@ -1676,6 +1695,7 @@ _SEAL_SPECS: dict[str, _SealParseSpec] = {
         has_dates=False,
         has_reason=False,
         has_id_copies=True,
+        has_doc_types=False,
     ),
 }
 
@@ -1697,11 +1717,16 @@ def _parse_seal_form_excel(
     Excel 只需一张明细列表，首行即列头；表头按列名识别（列序随意、
     序号列可选），故表前有说明行也不影响。用章事由按解析结果自动
     生成（界面可修改），备注由界面填写；用印主体文本实时
-    校验为表单选项 value；补签流程自动按合同起止时间计算期限天数。
+    校验为表单选项 value；补签流程自动按合同起止时间计算期限天数；
+    解除流程的用章文件类型列可省略（省略或留空默认为证明书并提示
+    警告，2026-12-02 线上模板新增必填多选）。
     """
     # form_builder 依赖本模块，函数内延迟导入避免循环依赖。
     from app.form_builder import (
+        SEAL_DOC_TYPE_LABEL,
+        SEAL_DOC_TYPE_OPTION_VALUES,
         SEAL_KIND_OPTION_SUFFIXES,
+        resolve_seal_doc_type_texts,
         resolve_seal_option_value,
     )
 
@@ -1747,15 +1772,21 @@ def _parse_seal_form_excel(
     idx_end = _col("end")
     idx_reason = _col("reason")
     idx_id_copies = _col("id_copies")
+    idx_doc_types = _col("doc_type") if spec.has_doc_types else None
 
     needed = [idx_name, idx_copies, idx_option]
-    for c in (idx_serial, idx_start, idx_end, idx_reason, idx_id_copies):
+    for c in (idx_serial, idx_start, idx_end, idx_reason, idx_id_copies, idx_doc_types):
         if c is not None:
             needed.append(c)
     max_needed = max(needed)
 
     rows: list[SealDetailRow] = []
     warnings: list[str] = []
+    default_doc_text = next(iter(SEAL_DOC_TYPE_OPTION_VALUES))
+    if spec.has_doc_types and idx_doc_types is None:
+        warnings.append(
+            f"未找到{SEAL_DOC_TYPE_LABEL}列，全部行已默认「{default_doc_text}」"
+        )
     row_errors: list[str] = []
     skipped_blank_rows: list[int] = []
     name_counts: dict[str, int] = {}
@@ -1843,6 +1874,25 @@ def _parse_seal_form_excel(
                     warnings.append(
                         f"第{row_no}行身份证复印件盖公章份数不含数字：{id_copy_copies}"
                     )
+
+            doc_type_texts: tuple[str, ...] = ()
+            if spec.has_doc_types:
+                if idx_doc_types is None:
+                    doc_type_texts = (default_doc_text,)
+                else:
+                    cell = (
+                        str(row[idx_doc_types]).strip()
+                        if row[idx_doc_types] is not None
+                        else ""
+                    )
+                    if not cell:
+                        warnings.append(
+                            f"第{row_no}行{SEAL_DOC_TYPE_LABEL}为空，"
+                            f"已默认「{default_doc_text}」"
+                        )
+                        doc_type_texts = (default_doc_text,)
+                    else:
+                        doc_type_texts = tuple(resolve_seal_doc_type_texts(cell))
         except ValueError as e:
             row_errors.append(str(e))
             continue
@@ -1862,6 +1912,7 @@ def _parse_seal_form_excel(
                 interval_days=interval_days,
                 reason=row_reason,
                 id_copy_copies=id_copy_copies,
+                doc_type_texts=doc_type_texts,
             )
         )
 
@@ -1923,7 +1974,7 @@ def detect_seal_kind(
     三个模板的列签名互斥（与列序无关，旧表头 印章类型/签约主体 同样识别）：
         - 有「身份证复印件盖公章份数」列        → 新签/续签批量
         - 有「合同开始/结束时间」或「补签原因」列 → 补签
-        - 仅有 姓名+份数+用印主体             → 解除（终止）劳动合同证明书
+        - 仅有 姓名+份数+用印主体（用章文件类型列可有可无）→ 解除
     返回 kind 字符串；无法识别返回 None（调用方按所选流程解析，
     由解析的必需列校验自然报错）。
     """
@@ -1973,8 +2024,10 @@ def parse_seal_terminate_cert_excel(
 ) -> SealDetailSheet:
     """解析解除（终止）劳动合同证明书用印申请明细表。
 
-    必需列：派遣员工姓名、证明份数、用印主体（旧表头「印章类型」兼容）；
-    序号列可选。
+    必需列：派遣员工姓名、文件份数（旧表头「证明份数」兼容）、用印主体
+    （旧表头「印章类型」兼容）；用章文件类型列可选（多选写法如
+    「证明书、告知书」，省略或留空默认「解除（终止）劳动合同证明书」
+    并提示警告）；序号列可选。
     """
     return _parse_seal_form_excel(path, "seal_terminate_cert", sheet_name, sheet_index)
 
