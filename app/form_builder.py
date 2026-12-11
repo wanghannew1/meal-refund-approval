@@ -616,7 +616,9 @@ def build_meal2_form_widgets(
 # 三表由同一模板复制而来，控件 ID 高度重合（明细列表/姓名/份数/单选/
 # 事由/备注/附件完全同 ID）；差异控件：
 #   - 补签：行内另有 合同起止 dateInterval + 补签原因 textarea；
-#   - 新签/续签：行内另有 身份证复印件盖公章份数 input。
+#   - 解除：行内另有 用章文件类型 checkboxV2（2026-12-02 新增）；
+#   - 新签/续签：行内另有 文件类型 checkboxV2（2026-12-11 新增，
+#     原身份证复印件盖公章份数 input 已删除）。
 # 表单没有标题控件，实例名固定为审批定义名；顶层为
 # 用章事由（widget0，必填）→ 明细列表 → 备注 → 附件。
 # 2026-11-26 线上核实：用章事由控件显示名为 新签/续签「用章事由-仅
@@ -634,6 +636,12 @@ def build_meal2_form_widgets(
 # 份数之前），选项 3 个、value 见 SEAL_DOC_TYPE_OPTION_VALUES；
 # 份数控件显示名 证明份数 → 文件份数（ID 未变）。checkboxV2 的 value
 # 传选项 value 列表（与 radioV2 单值对应）。
+# 2026-12-11 线上核实（仅新签/续签流程模板调整）：明细表新增行级必填
+# 多选「文件类型」checkboxV2（widget17969745655630001，位于姓名之后、
+# 份数之前，注意 ID 与解除流程不同），选项 3 个、value 见
+# SEAL_CONTRACT_DOC_TYPE_OPTION_VALUES；行内「身份证复印件盖公章
+# 份数」input（widget17954195767570001）已删除。明细行序变为
+# 姓名 → 文件类型 → 份数 → 用印主体。
 # ═══════════════════════════════════════════════════════════════════════
 
 import re as _re
@@ -644,9 +652,11 @@ SEAL_ROW_NAME = "widget17954194530910001"          # 派遣员工姓名 input
 SEAL_ROW_COPIES = "widget17954194884670001"        # 合同份数/证明份数 number
 SEAL_ROW_OPTION = "widget17953432091600001"        # 用印主体 radioV2
 SEAL_ROW_DOC_TYPES = "widget17961914808760001"     # 解除：用章文件类型 checkboxV2（2026-12-02 新增）
+SEAL_ROW_CONTRACT_DOC_TYPES = "widget17969745655630001"  # 新签/续签：文件类型 checkboxV2（2026-12-11 新增）
 SEAL_ROW_DATE_INTERVAL = "widget17955967811230001"  # 补签：合同起止 dateInterval
 SEAL_ROW_REASON = "widget17955969605740001"        # 补签：补签原因 textarea
-SEAL_ROW_ID_COPIES = "widget17954195767570001"     # 新签：身份证复印件盖公章份数 input
+# 已删除：新签「身份证复印件盖公章份数」input widget17954195767570001
+# （2026-12-11 线上核实移除，由文件类型多选替代）。
 SEAL_REMARK = "widget17953417689960001"            # 备注 textarea（选填）
 SEAL_ATTACHMENT = "widget15828104903330001"        # 附件 attachmentV2（选填）
 
@@ -701,14 +711,40 @@ def resolve_seal_option_value(text: str, suffix: str = "公章") -> str:
     raise ValueError(f"{SEAL_OPTION_LABEL}无法识别：{text}（可选：{allowed}）")
 
 
-# ── 解除流程：用章文件类型（checkboxV2 多选，2026-12-02 线上新增）───
-# 选项文本 → 选项 value（2026-12-02 线上核实）。
-SEAL_DOC_TYPE_LABEL = "用章文件类型"
+# ── 行级文件类型多选（checkboxV2）────────────────────────────────────
+# 解除流程「用章文件类型」（2026-12-02 线上新增）与新签/续签流程
+# 「文件类型」（2026-12-11 线上新增）各自独立：控件 ID 不同、选项与
+# 选项 value 完全不同，按下表按流程区分。
 
+SEAL_DOC_TYPE_LABEL = "用章文件类型"               # 解除流程列显示名
+SEAL_CONTRACT_DOC_TYPE_LABEL = "文件类型"          # 新签/续签流程列显示名
+
+# 解除流程：选项文本 → 选项 value（2026-12-02 线上核实）。
 SEAL_DOC_TYPE_OPTION_VALUES: dict[str, str] = {
     "解除（终止）劳动合同证明书": "mx5q14q4-aupwkufcczm-0",
     "解除劳动合同告知书": "mx5q7os2-z0ny621y9qf-1",
     "经济补偿协议书": "mx5q7os2-bfxlbuie7to-3",
+}
+
+# 新签/续签流程：选项文本 → 选项 value（2026-12-11 线上核实）。
+SEAL_CONTRACT_DOC_TYPE_OPTION_VALUES: dict[str, str] = {
+    "劳动合同": "mxio9cqj-w0yuv9sh31-0",
+    "岗位清单": "mxio9jr6-5ph0uwaj3nh-1",
+    "身份证复印件": "mxioah0y-lxnek767s5-1",
+}
+
+# 流程 kind → （checkbox 控件 ID, 列显示名, 选项文本 → value 映射）。
+SEAL_DOC_TYPE_SPECS_BY_KIND: dict[str, tuple[str, str, dict[str, str]]] = {
+    "seal_terminate_cert": (
+        SEAL_ROW_DOC_TYPES,
+        SEAL_DOC_TYPE_LABEL,
+        SEAL_DOC_TYPE_OPTION_VALUES,
+    ),
+    "seal_contract_batch": (
+        SEAL_ROW_CONTRACT_DOC_TYPES,
+        SEAL_CONTRACT_DOC_TYPE_LABEL,
+        SEAL_CONTRACT_DOC_TYPE_OPTION_VALUES,
+    ),
 }
 
 # Excel 单元格内多个文件类型的分隔符（顿号/逗号/分号/斜杠/加号/竖线/空白）。
@@ -727,14 +763,34 @@ _DOC_TYPE_ALIASES: dict[str, str] = {
 }
 
 
-def resolve_seal_doc_type_texts(text: str) -> list[str]:
-    """把 Excel「用章文件类型」单元格解析为规范选项文本列表。
+def resolve_seal_doc_type_texts(
+    text: str,
+    option_values: dict[str, str] | None = None,
+) -> list[str]:
+    """把 Excel 文件类型单元格解析为规范选项文本列表。
 
     单元格可含多个类型（以 、，,；;／/＋+ 或空白分隔），支持常见简写
-    （证明书 / 告知书 / 经济补偿协议 等）。无法识别的写法抛 ValueError
+    （解除流程：证明书 / 告知书 / 经济补偿协议 等；新签/续签流程的
+    简写如 合同 / 身份证 由包含匹配兜底）。无法识别的写法抛 ValueError
     并列出全部合法选项文本；重复写法自动去重（保持出现顺序）。
-    选项 value 由调用方按 SEAL_DOC_TYPE_OPTION_VALUES 映射。
+
+    Args:
+        text: 单元格原文。
+        option_values: 该流程的选项文本 → value 映射；缺省为解除流程
+            的 ``SEAL_DOC_TYPE_OPTION_VALUES``（旧调用兼容）。简写别名
+            表仅对解除流程选项生效，传入其他流程的映射时自动忽略。
     """
+    allowed_map = (
+        SEAL_DOC_TYPE_OPTION_VALUES if option_values is None else option_values
+    )
+    label = next(
+        (
+            lbl
+            for _, lbl, m in SEAL_DOC_TYPE_SPECS_BY_KIND.values()
+            if m is allowed_map
+        ),
+        SEAL_DOC_TYPE_LABEL,
+    )
     raw = str(text)
     tokens: list[str] = []
     for part in _DOC_TYPE_SPLIT_RE.split(raw):
@@ -742,22 +798,26 @@ def resolve_seal_doc_type_texts(text: str) -> list[str]:
         if token and token not in tokens:
             tokens.append(token)
     if not tokens:
-        raise ValueError(f"{SEAL_DOC_TYPE_LABEL}为空")
+        raise ValueError(f"{label}为空")
 
     texts: list[str] = []
     for token in tokens:
         canonical = _DOC_TYPE_ALIASES.get(token)
+        if canonical is not None and canonical not in allowed_map:
+            # 别名表是解除流程专属；换流程映射时忽略以免错配。
+            canonical = None
         if canonical is None:
-            # 兜底：与规范文本唯一包含匹配（如「（终止）劳动合同证明书」）。
+            # 兜底：与规范文本唯一包含匹配（如「（终止）劳动合同证明书」、
+            # 新签流程「合同」→「劳动合同」）。
             hits = [
-                t for t in SEAL_DOC_TYPE_OPTION_VALUES
+                t for t in allowed_map
                 if token in t or t in token
             ]
             canonical = hits[0] if len(hits) == 1 else None
         if canonical is None:
-            allowed = "、".join(SEAL_DOC_TYPE_OPTION_VALUES)
+            allowed = "、".join(allowed_map)
             raise ValueError(
-                f"{SEAL_DOC_TYPE_LABEL}无法识别：{token}（可选：{allowed}）"
+                f"{label}无法识别：{token}（可选：{allowed}）"
             )
         if canonical not in texts:
             texts.append(canonical)
@@ -888,10 +948,11 @@ def build_seal_contract_batch_form_widgets(
 ) -> list[dict]:
     """Build widgets for 新签/续签派遣员工合同批量用章用印申请.
 
-    Detail rows carry exactly 4 children in definition order:
-    派遣员工姓名 (input) → 合同份数 (number) → 用印主体 (radioV2)
-    → 身份证复印件盖公章份数 (input; the form defines it as a text
-    input, so the raw Excel text is passed through).
+    Detail rows carry exactly 4 children in definition order (the
+    文件类型 checkbox was added to the live form on 2026-12-11, when
+    the 身份证复印件盖公章份数 input was removed): 派遣员工姓名
+    (input) → 文件类型 (checkboxV2, multi-select, value = list of
+    option values) → 份数 (number) → 用印主体 (radioV2).
 
     Args:
         sheet: Parsed contract-batch sheet.
@@ -908,13 +969,16 @@ def build_seal_contract_batch_form_widgets(
         detail_rows.append(
             [
                 {"id": SEAL_ROW_NAME, "type": "input", "value": row.name},
+                {
+                    "id": SEAL_ROW_CONTRACT_DOC_TYPES,
+                    "type": "checkboxV2",
+                    "value": [
+                        SEAL_CONTRACT_DOC_TYPE_OPTION_VALUES[t]
+                        for t in row.doc_type_texts
+                    ],
+                },
                 {"id": SEAL_ROW_COPIES, "type": "number", "value": row.copies},
                 {"id": SEAL_ROW_OPTION, "type": "radioV2", "value": row.option_value},
-                {
-                    "id": SEAL_ROW_ID_COPIES,
-                    "type": "input",
-                    "value": row.id_copy_copies,
-                },
             ]
         )
 

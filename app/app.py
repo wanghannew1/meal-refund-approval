@@ -670,7 +670,11 @@ def render_step1_upload():
             if st.session_state.approval_kind == "seal_reseal":
                 st.caption("补签合同：合同开始/结束时间填写日期（如 2026-01-01），期限天数自动计算；每行需填写补签原因。")
             if st.session_state.approval_kind == "seal_contract_batch":
-                st.caption("新签/续签合同：身份证复印件盖公章份数按文本填写（如 1）。")
+                st.caption(
+                    "新签/续签合同：「文件类型」列可填 劳动合同 / 岗位清单 / 身份证复印件"
+                    "（一行可多选，如「劳动合同、身份证复印件」）；"
+                    "省略该列或留空时按「劳动合同」提交。"
+                )
 
     kind = st.session_state.approval_kind
     if kind in SEAL_KINDS:
@@ -949,6 +953,11 @@ def _build_preview_data(kind, sheet):
                 # 2026-12-02 线上模板新增行级多选「用章文件类型」；
                 # 旧 Excel 无该列时解析默认证明书，此处展示规范文本。
                 item["用章文件类型"] = "、".join(row.doc_type_texts)
+            if kind == "seal_contract_batch":
+                # 2026-12-11 线上模板新增行级多选「文件类型」（取代
+                # 身份证复印件盖公章份数列）；旧 Excel 无该列时解析
+                # 默认劳动合同，此处展示规范文本。
+                item["文件类型"] = "、".join(row.doc_type_texts)
             item[sheet.copies_label] = row.copies
             item[sheet.option_label] = row.option_text
             if kind == "seal_reseal":
@@ -956,8 +965,6 @@ def _build_preview_data(kind, sheet):
                 item["合同结束时间"] = row.end_date[:10] if row.end_date else ""
                 item["合同期限（天）"] = row.interval_days
                 item["补签原因"] = row.reason
-            if kind == "seal_contract_batch":
-                item["身份证复印件盖公章份数"] = row.id_copy_copies
             data.append(item)
     elif kind == "meal2":
         # 列名跟随原始 Excel 表头，与「列名称映射」一致；
@@ -1403,7 +1410,8 @@ def main():
         st.title("新签/续签派遣员工合同批量用章用印申请提交工具（批量）")
         st.markdown(
             "上传新签/续签派遣员工合同批量用章明细表，每个文件生成一个独立审批单，"
-            "表内每行一位员工（含用印主体、合同份数、身份证复印件盖公章份数）。"
+            "表内每行一位员工（含文件类型、合同份数、用印主体）。"
+            "文件类型可选：劳动合同、岗位清单、身份证复印件（一行可多选）；"
             "该流程仅限新签/续签派遣员工合同使用，其他文件勿用。"
         )
     elif kind == "bonus":

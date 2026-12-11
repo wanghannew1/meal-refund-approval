@@ -10,7 +10,9 @@ Tests for the 3 seal/stamp batch-approval flows (用章/用印批量申请).
 Widget IDs and radio option values were verified against the live
 approval definitions on 2026-11-25; the row-radio widget display name
 (用印主体) and per-flow option text suffixes (合同章/公章) were
-re-verified after the online rename on 2026-11-26.
+re-verified after the online rename on 2026-11-26. The per-flow row
+doc-type checkboxes (解除 2026-12-02, 新签/续签 2026-12-11) were
+verified against the live definitions on their respective dates.
 """
 
 import datetime as dt
@@ -55,15 +57,16 @@ class TestBatchWidgetStateCleanup:
         assert st.session_state.batch_items == []
 from app.form_builder import (
     SEAL_ATTACHMENT,
+    SEAL_CONTRACT_DOC_TYPE_OPTION_VALUES,
     SEAL_DETAIL_LIST,
     SEAL_DOC_TYPE_OPTION_VALUES,
     SEAL_ENTITY_OPTION_VALUES,
     SEAL_REASON,
     SEAL_REMARK,
+    SEAL_ROW_CONTRACT_DOC_TYPES,
     SEAL_ROW_COPIES,
     SEAL_ROW_DATE_INTERVAL,
     SEAL_ROW_DOC_TYPES,
-    SEAL_ROW_ID_COPIES,
     SEAL_ROW_NAME,
     SEAL_ROW_OPTION,
     SEAL_ROW_REASON,
@@ -144,12 +147,34 @@ def _make_term_xlsx(
     wb.save(path)
 
 
-def _make_batch_xlsx(path: Path, *, entity: str = "彩虹公司合同章", id_copies="1") -> None:
+def _make_batch_xlsx(
+    path: Path,
+    *,
+    entity: str = "彩虹公司合同章",
+    doc_types: list[str] | None = None,
+    legacy: bool = False,
+    id_copies: str = "1",
+) -> None:
+    """默认生成含「文件类型」列的新模板；legacy=True 复刻旧表
+    （身份证复印件盖公章份数列，无文件类型列，解析应默认劳动合同
+    并提示警告）。"""
+    headers = ["序号", "派遣员工姓名", "合同份数", "用印主体"]
+    if not legacy:
+        headers.insert(2, "文件类型")
+    else:
+        headers.append("身份证复印件盖公章份数")
     wb = openpyxl.Workbook()
     ws = wb.active
-    ws.append(["序号", "派遣员工姓名", "用印主体", "合同份数", "身份证复印件盖公章份数"])
+    ws.append(headers)
+    cell_types = doc_types or ["劳动合同"]
     for serial, name in [("1", "李四"), ("2", "王五"), ("3", "赵六")]:
-        ws.append([int(serial), name, entity, 2, id_copies])
+        row = [int(serial), name]
+        if not legacy:
+            row.append("、".join(cell_types))
+        row += [2, entity]
+        if legacy:
+            row.append(id_copies)
+        ws.append(row)
     wb.save(path)
 
 
@@ -302,7 +327,7 @@ class TestParseSealTerminateCert:
         assert row.doc_type_texts == ("解除（终止）劳动合同证明书",)
         assert row.option_value == SEAL_ENTITY_OPTION_VALUES["吉林分公司"]
         assert row.start_date == "" and row.end_date == ""
-        assert row.reason == "" and row.id_copy_copies == ""
+        assert row.reason == "" and row.interval_days == ""
         assert sheet.copies_label == "文件份数"
         assert sheet.warnings == []
 
@@ -356,32 +381,73 @@ class TestParseSealContractBatch:
         row = sheet.rows[1]
         assert row.name == "王五"
         assert row.copies == 2
+        assert row.doc_type_texts == ("劳动合同",)
         assert row.option_text == "彩虹公司合同章"
         assert row.option_value == SEAL_ENTITY_OPTION_VALUES["彩虹公司"]
-        assert row.id_copy_copies == "1"
         assert sheet.option_label == "用印主体"
         assert sheet.copies_label == "合同份数"
         assert sheet.total_copies == 6
         assert sheet.warnings == []
 
-    def test_id_copies_kept_as_text(self, tmp_path: Path):
-        path = tmp_path / "text.xlsx"
-        _make_batch_xlsx(path, id_copies="2份")
+    def test_doc_types_multi(self, tmp_path: Path):
+        """一行可填多个文件类型（顿号等分隔），按出现顺序保留。"""
+        path = tmp_path / "multi.xlsx"
+        _make_batch_xlsx(path, doc_types=["身份证复印件", "劳动合同"])
         sheet = parse_seal_contract_batch_excel(path)
-        assert sheet.rows[0].id_copy_copies == "2份"
+        assert sheet.rows[0].doc_type_texts == ("身份证复印件", "劳动合同")
         assert sheet.warnings == []
 
-    def test_id_copies_empty_rejected(self, tmp_path: Path):
-        path = tmp_path / "empty.xlsx"
-        _make_batch_xlsx(path, id_copies="")
-        with pytest.raises(ValueError, match="身份证复印件盖公章份数为空"):
-            parse_seal_contract_batch_excel(path)
-
-    def test_id_copies_non_digit_warning(self, tmp_path: Path):
-        path = tmp_path / "nodigit.xlsx"
-        _make_batch_xlsx(path, id_copies="按需")
+    def test_doc_types_shorthand(self, tmp_path: Path):
+        """简写（合同 / 身份证）由包含匹配兜底。"""
+        path = tmp_path / "shorthand.xlsx"
+        _make_batch_xlsx(path, doc_types=["合同", "岗位清单"])
         sheet = parse_seal_contract_batch_excel(path)
-        assert any("不含数字" in w for w in sheet.warnings)
+        assert sheet.rows[0].doc_type_texts == ("劳动合同", "岗位清单")
+
+    def test_missing_doc_type_column_defaults_with_warning(self, tmp_path: Path):
+        """文件类型列省略 → 默认劳动合同并提示警告（2026-12-11 新模板）。"""
+        path = tmp_path / "nocol.xlsx"
+        _make_batch_xlsx(path, legacy=False)
+        wb = openpyxl.load_workbook(path)
+        ws = wb.active
+        ws.delete_cols(3)
+        wb.save(path)
+        sheet = parse_seal_contract_batch_excel(path)
+        assert all(
+            r.doc_type_texts == ("劳动合同",) for r in sheet.rows
+        )
+        assert sheet.warnings == ["未找到文件类型列，全部行已默认「劳动合同」"]
+
+    def test_legacy_id_copies_column_defaults_with_warning(self, tmp_path: Path):
+        """旧版文件（身份证复印件盖公章份数列）→ 默认劳动合同 + 改用新模板提示。"""
+        path = tmp_path / "legacy.xlsx"
+        _make_batch_xlsx(path, legacy=True)
+        sheet = parse_seal_contract_batch_excel(path)
+        assert all(
+            r.doc_type_texts == ("劳动合同",) for r in sheet.rows
+        )
+        assert sheet.warnings == [
+            "未找到文件类型列，全部行已默认「劳动合同」",
+            "检测到旧版「身份证复印件盖公章份数」列（线上表单已于"
+            "2026-12-11 移除该字段），请改用新版模板核对文件类型",
+        ]
+
+    def test_blank_doc_type_cell_defaults_with_warning(self, tmp_path: Path):
+        path = tmp_path / "blank.xlsx"
+        wb = openpyxl.Workbook()
+        ws = wb.active
+        ws.append(["序号", "派遣员工姓名", "文件类型", "合同份数", "用印主体"])
+        ws.append([1, "李四", None, 2, "彩虹公司合同章"])
+        wb.save(path)
+        sheet = parse_seal_contract_batch_excel(path)
+        assert sheet.rows[0].doc_type_texts == ("劳动合同",)
+        assert sheet.warnings == ["第2行文件类型为空，已默认「劳动合同」"]
+
+    def test_unknown_doc_type_rejected(self, tmp_path: Path):
+        path = tmp_path / "unknown.xlsx"
+        _make_batch_xlsx(path, doc_types=["离职证明"])
+        with pytest.raises(ValueError, match="文件类型无法识别"):
+            parse_seal_contract_batch_excel(path)
 
     def test_unknown_entity_rejected(self, tmp_path: Path):
         path = tmp_path / "unknown.xlsx"
@@ -405,6 +471,18 @@ class TestDetectSealKind:
         path = tmp_path / "multi.xlsx"
         _make_term_xlsx(path, doc_types=["证明书", "告知书"])
         assert detect_seal_kind(path) == "seal_terminate_cert"
+
+    def test_new_batch_template_detected_by_copies_header(self, tmp_path: Path):
+        """2026-12-11 起新签模板与解除列签名相同，靠份数表头文字区分。"""
+        path = tmp_path / "batch_new.xlsx"
+        _make_batch_xlsx(path)  # 合同份数 + 文件类型列，与解除签名一致
+        assert detect_seal_kind(path) == "seal_contract_batch"
+
+    def test_legacy_batch_detected_by_id_copies(self, tmp_path: Path):
+        """旧版批量表（身份证复印件盖公章份数列）仍识别为新签/续签。"""
+        path = tmp_path / "batch_legacy.xlsx"
+        _make_batch_xlsx(path, legacy=True)
+        assert detect_seal_kind(path) == "seal_contract_batch"
 
     def test_shipped_templates_detected(self):
         assert detect_seal_kind(RESEAL_TEMPLATE) == "seal_reseal"
@@ -706,6 +784,52 @@ class TestResolveSealDocTypeTexts:
             resolve_seal_doc_type_texts("、")
 
 
+class TestResolveSealContractDocTypeTexts:
+    """新签/续签流程「文件类型」（独立选项集，2026-12-11 新增）。"""
+
+    def test_canonical_texts(self):
+        for text in SEAL_CONTRACT_DOC_TYPE_OPTION_VALUES:
+            assert resolve_seal_doc_type_texts(
+                text, SEAL_CONTRACT_DOC_TYPE_OPTION_VALUES
+            ) == [text]
+
+    def test_shorthand_fallback(self):
+        # 简写无别名表，靠唯一包含匹配兜底
+        assert resolve_seal_doc_type_texts("合同", SEAL_CONTRACT_DOC_TYPE_OPTION_VALUES) == [
+            "劳动合同"
+        ]
+        assert resolve_seal_doc_type_texts("身份证", SEAL_CONTRACT_DOC_TYPE_OPTION_VALUES) == [
+            "身份证复印件"
+        ]
+        assert resolve_seal_doc_type_texts("岗位", SEAL_CONTRACT_DOC_TYPE_OPTION_VALUES) == [
+            "岗位清单"
+        ]
+
+    def test_multi_value_and_dedup(self):
+        assert resolve_seal_doc_type_texts(
+            "劳动合同、身份证复印件", SEAL_CONTRACT_DOC_TYPE_OPTION_VALUES
+        ) == ["劳动合同", "身份证复印件"]
+        assert resolve_seal_doc_type_texts(
+            "身份证复印件、劳动合同", SEAL_CONTRACT_DOC_TYPE_OPTION_VALUES
+        ) == ["身份证复印件", "劳动合同"]
+        assert resolve_seal_doc_type_texts(
+            "劳动合同/劳动合同", SEAL_CONTRACT_DOC_TYPE_OPTION_VALUES
+        ) == ["劳动合同"]
+
+    def test_terminate_aliases_do_not_leak(self):
+        # 解除流程的简写别名（证明书等）对新签选项集无效
+        with pytest.raises(ValueError, match="文件类型无法识别"):
+            resolve_seal_doc_type_texts("证明书", SEAL_CONTRACT_DOC_TYPE_OPTION_VALUES)
+
+    def test_unknown_rejected(self):
+        with pytest.raises(ValueError, match="文件类型无法识别"):
+            resolve_seal_doc_type_texts("离职证明", SEAL_CONTRACT_DOC_TYPE_OPTION_VALUES)
+
+    def test_empty_rejected(self):
+        with pytest.raises(ValueError, match="文件类型为空"):
+            resolve_seal_doc_type_texts("、", SEAL_CONTRACT_DOC_TYPE_OPTION_VALUES)
+
+
 # ── Form builders ────────────────────────────────────────────────────
 
 class TestBuildSealReseal:
@@ -792,13 +916,29 @@ class TestBuildSealContractBatch:
         widgets = build_seal_contract_batch_form_widgets(sheet, file_code="FAKE")
         row = widgets[1]["value"][0]
         assert [c["id"] for c in row] == [
-            SEAL_ROW_NAME, SEAL_ROW_COPIES, SEAL_ROW_OPTION, SEAL_ROW_ID_COPIES,
+            SEAL_ROW_NAME, SEAL_ROW_CONTRACT_DOC_TYPES, SEAL_ROW_COPIES,
+            SEAL_ROW_OPTION,
         ]
-        assert row[2]["value"] == SEAL_ENTITY_OPTION_VALUES["彩虹公司"]
-        # 身份证复印件盖公章份数在表单中是单行文本控件
-        assert row[3]["type"] == "input"
-        assert row[3]["value"] == "1"
+        # 文件类型在表单中是 checkboxV2 多选控件，value 为选项 value 列表
+        assert row[1]["type"] == "checkboxV2"
+        assert row[1]["value"] == [
+            SEAL_CONTRACT_DOC_TYPE_OPTION_VALUES["劳动合同"]
+        ]
+        assert row[2]["value"] == 2
+        assert row[3]["value"] == SEAL_ENTITY_OPTION_VALUES["彩虹公司"]
         json.dumps(widgets, ensure_ascii=False)
+
+    def test_multi_doc_types_value_order(self, tmp_path: Path):
+        """多选按 Excel 出现顺序生成 value 列表。"""
+        path = tmp_path / "multi.xlsx"
+        _make_batch_xlsx(path, doc_types=["身份证复印件", "劳动合同"])
+        sheet = parse_seal_contract_batch_excel(path)
+        widgets = build_seal_contract_batch_form_widgets(sheet, file_code="FAKE")
+        value = widgets[1]["value"][0][1]["value"]
+        assert value == [
+            SEAL_CONTRACT_DOC_TYPE_OPTION_VALUES["身份证复印件"],
+            SEAL_CONTRACT_DOC_TYPE_OPTION_VALUES["劳动合同"],
+        ]
 
 
 # ── Shipped templates ────────────────────────────────────────────────
@@ -839,6 +979,9 @@ class TestShippedSealTemplates:
         assert len(sheet.rows) == 5
         assert sheet.total_copies == 20  # 5 行 × 默认 4 份
         assert all(r.copies == 4 for r in sheet.rows)
+        # 前 4 行仅劳动合同，第 5 行演示多选（劳动合同+身份证复印件）
+        assert all(r.doc_type_texts == ("劳动合同",) for r in sheet.rows[:4])
+        assert sheet.rows[4].doc_type_texts == ("劳动合同", "身份证复印件")
         assert sheet.reason == "新签/续签派遣员工劳动合同批量用章用印，共5人，合同份数合计20份"
         assert sheet.warnings == []
 
@@ -856,7 +999,7 @@ class TestShippedSealTemplates:
         cases = [
             (build_seal_reseal_form_widgets, parse_seal_reseal_excel, RESEAL_TEMPLATE, SEAL_ROW_DATE_INTERVAL),
             (build_seal_terminate_cert_form_widgets, parse_seal_terminate_cert_excel, TERM_TEMPLATE, SEAL_ROW_DOC_TYPES),
-            (build_seal_contract_batch_form_widgets, parse_seal_contract_batch_excel, BATCH_TEMPLATE, SEAL_ROW_ID_COPIES),
+            (build_seal_contract_batch_form_widgets, parse_seal_contract_batch_excel, BATCH_TEMPLATE, SEAL_ROW_CONTRACT_DOC_TYPES),
         ]
         for builder, parser, path, extra_id in cases:
             widgets = builder(parser(path), file_code="fake_code")
