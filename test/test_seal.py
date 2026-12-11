@@ -535,30 +535,70 @@ class TestUniformDetectedKind:
 
     def test_uniform_mismatch_switches(self):
         items = [{"kind": "seal_terminate_cert"}, {"kind": "seal_terminate_cert"}]
-        assert self._fn()(items, "seal_reseal") == "seal_terminate_cert"
+        assert self._fn()(items, "seal_contract_batch") == "seal_terminate_cert"
 
     def test_single_file_mismatch_switches(self):
-        assert self._fn()([{"kind": "seal_contract_batch"}], "seal_reseal") == (
+        assert self._fn()([{"kind": "seal_contract_batch"}], "seal_terminate_cert") == (
             "seal_contract_batch"
         )
 
     def test_same_as_selected_no_switch(self):
-        assert self._fn()([{"kind": "seal_reseal"}], "seal_reseal") is None
+        assert (
+            self._fn()([{"kind": "seal_contract_batch"}], "seal_contract_batch") is None
+        )
 
     def test_mixed_kinds_no_switch(self):
-        items = [{"kind": "seal_reseal"}, {"kind": "seal_terminate_cert"}]
-        assert self._fn()(items, "seal_reseal") is None
+        items = [{"kind": "seal_contract_batch"}, {"kind": "seal_terminate_cert"}]
+        assert self._fn()(items, "seal_contract_batch") is None
 
     def test_unrecognized_keeps_selected_kind_no_switch(self):
         """识别失败的文件保持所选类型 → 视为混传，不切换。"""
-        items = [{"kind": "seal_reseal"}, {"kind": "seal_terminate_cert"}]
-        assert self._fn()(items, "seal_reseal") is None
+        items = [{"kind": "seal_contract_batch"}, {"kind": "seal_terminate_cert"}]
+        assert self._fn()(items, "seal_terminate_cert") is None
 
     def test_non_seal_items_no_switch(self):
         assert self._fn()([{"kind": "bonus"}, {"kind": "meal2"}], "bonus") is None
 
     def test_empty_items_no_switch(self):
-        assert self._fn()([], "seal_reseal") is None
+        assert self._fn()([], "seal_contract_batch") is None
+
+
+class TestHiddenKindGating:
+    """已下线流程（补签 2026-12-11 隐藏）不得出现在界面或参与切换。"""
+
+    def test_reseal_flag_off(self):
+        from app.app import KIND_ENABLED_FLAGS
+
+        assert KIND_ENABLED_FLAGS["seal_reseal"] is False
+        assert KIND_ENABLED_FLAGS["seal_contract_batch"] is True
+        assert KIND_ENABLED_FLAGS["seal_terminate_cert"] is True
+
+    def test_reseal_not_in_visible_options(self):
+        from app.app import visible_kind_options
+
+        kinds = [k for _, k in visible_kind_options()]
+        assert "seal_reseal" not in kinds
+        assert kinds == ["seal_contract_batch", "seal_terminate_cert"]
+
+    def test_hidden_kind_never_switches(self):
+        """统一识别为隐藏流程时返回 None——选择器没有该选项。"""
+        from app.app import _uniform_detected_kind
+
+        items = [{"kind": "seal_reseal"}, {"kind": "seal_reseal"}]
+        assert _uniform_detected_kind(items, "seal_contract_batch") is None
+
+    def test_hidden_mixed_visible_switches_to_visible_remainder(self):
+        """隐藏流程不参与判定：其余可见流程统一时仍可切换。
+
+        （实际上传路径中含隐藏文件的批次已整批拒收，本用例仅兜底
+        验证隐藏 kind 不会成为切换目标。）
+        """
+        from app.app import _uniform_detected_kind
+
+        items = [{"kind": "seal_reseal"}, {"kind": "seal_terminate_cert"}]
+        assert _uniform_detected_kind(items, "seal_contract_batch") == (
+            "seal_terminate_cert"
+        )
 
 
 # ── 附件锁定 / 清空 / 路由展示 ────────────────────────────────────────
@@ -684,7 +724,8 @@ class TestManualSwitchClearsUploader:
         at.run()
         self._login(at)
         at.run()
-        at.radio[0].set_value("补签派遣员工合同用章申请").run()
+        # 补签已下线（不在选项里），改用在选的解除流程验证切换稳定性
+        at.radio[0].set_value("解除（终止）劳动合同证明书用印申请").run()
         at.run()
         assert not at.exception
 

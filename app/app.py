@@ -220,7 +220,10 @@ SEAL_KINDS: dict[str, dict] = {
 KIND_ENABLED_FLAGS: dict[str, bool] = {
     "seal_contract_batch": True,
     "seal_terminate_cert": True,
-    "seal_reseal": True,
+    # 补签流程不走批量提交（2026-12-11 隐藏入口；解析/构建/提交代码
+    # 与模板全部保留，改回 True 即恢复）。盲传识别到补签文件时整批
+    # 拒收，见上传处理。
+    "seal_reseal": False,
     "meal2": MEAL2_KIND_ENABLED,
     "meal": MEAL_KIND_ENABLED,
     "bonus": BONUS_KIND_ENABLED,
@@ -560,8 +563,15 @@ def _uniform_detected_kind(items: list[dict], current_kind: str) -> str | None:
 
     全部文件识别为同一个用章流程、且与当前所选类型不同时返回该流程
     kind；识别结果与所选类型一致时返回 None（无需切换）。
+    已下线（隐藏）的流程不参与切换——选择器里没有该选项，绝不能
+    把会话状态切过去。
     """
-    kinds = {it.get("kind") for it in items if it.get("kind") in SEAL_KINDS}
+    kinds = {
+        it.get("kind")
+        for it in items
+        if it.get("kind") in SEAL_KINDS
+        and KIND_ENABLED_FLAGS.get(it.get("kind"), True)
+    }
     if len(kinds) != 1:
         return None
     (detected,) = tuple(kinds)
@@ -802,6 +812,23 @@ def render_step1_upload():
                         "sheet_name": None,
                     }
                 )
+
+        # 识别为已下线流程（如补签，2026-12-11 隐藏批量入口）→ 整批
+        # 拒收：不解析提交，也不能让选择器切到隐藏选项（须先于同流程
+        # 冲突判定，给出更明确的提示）。
+        hidden_kinds = {
+            k for k in detected_kinds if not KIND_ENABLED_FLAGS.get(k, True)
+        }
+        if kind in SEAL_KINDS and hidden_kinds:
+            names = "、".join(
+                f"「{SEAL_KINDS[k]['label']}」" for k in sorted(hidden_kinds)
+            )
+            _clear_attachments()
+            st.session_state.reject_note = (
+                f"识别到已停用批量提交的流程附件（{names}），"
+                "已拒收并清空，请通过其他途径办理。"
+            )
+            st.rerun()
 
         # 一次只能上传同一流程的附件：识别出多种流程时整批拒收，
         # 清空后请按流程分开上传（识别失败的文件不参与冲突判定）。
