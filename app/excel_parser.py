@@ -1483,6 +1483,9 @@ def parse_insurance_excel(
 # 2026-12-02 线上模板调整：解除流程明细表新增行级必填多选「用章文件
 # 类型」（checkboxV2），Excel 对应「用章文件类型」列（可多选、可省略，
 # 省略/留空默认证明书并提示警告）；份数列显示名 证明份数→文件份数。
+# 2026-12-14 线上核实：文件类型选项扩充（解除新增 解除劳务合同协议书/
+# 离职前工资明细，新签/续签新增 劳务合同/超龄用工合同，各 5 个），
+# 默认值仍为各流程第一选项，列签名与解析逻辑不变。
 # ═══════════════════════════════════════════════════════════════════════
 
 
@@ -1600,6 +1603,15 @@ def _auto_seal_reason(kind: str, rows: list[SealDetailRow]) -> str:
         if all(r.doc_type_texts == (cert,) for r in rows):
             return f"解除劳动合同证明书用印，共{n}人，证明份数合计{total}份"
         return f"解除（终止）劳动合同文件用印，共{n}人，文件份数合计{total}份"
+    if kind == "seal_contract_batch":
+        # 全部行仅劳动合同时沿用既有事由文案；含 劳务合同/超龄用工合同
+        # 等多文件类型时改用通用文案（2026-12-14 模板新增选项）。
+        from app.form_builder import SEAL_CONTRACT_DOC_TYPE_OPTION_VALUES
+
+        labor = next(iter(SEAL_CONTRACT_DOC_TYPE_OPTION_VALUES))
+        if all(r.doc_type_texts == (labor,) for r in rows):
+            return f"新签/续签派遣员工劳动合同批量用章用印，共{n}人，合同份数合计{total}份"
+        return f"新签/续签派遣员工合同文件批量用章用印，共{n}人，合同份数合计{total}份"
     return f"新签/续签派遣员工劳动合同批量用章用印，共{n}人，合同份数合计{total}份"
 
 

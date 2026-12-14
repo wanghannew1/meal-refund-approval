@@ -628,6 +628,10 @@ def build_meal2_form_widgets(
 # （原 补签/解除「印章类型」、新签/续签「签约主体」），控件 ID 未变；
 # 选项文本 = 主体名+后缀：补签/新签续签「合同章」、解除「公章」，
 # 选项 value 未变；解除流程另设默认值 彩虹公司公章（提交仍显式传值）。
+# 2026-12-14 线上核实（用印主体选项文本，仅新签/续签流程）：选项文本
+# 由「合同章」改为「合同章或公章」（允许盖两种章，5 个选项的 value 与
+# 主体集未变；解除「公章」、补签「合同章」未变）。见
+# SEAL_KIND_OPTION_SUFFIXES；解析按主体名、后缀写法兼容。
 # radioV2 的 value 必须传选项 value（非选项文本），映射见
 # SEAL_ENTITY_OPTION_VALUES；dateInterval 的 value 为
 # {start, end(RFC3339), interval(天)} 对象。
@@ -642,6 +646,13 @@ def build_meal2_form_widgets(
 # SEAL_CONTRACT_DOC_TYPE_OPTION_VALUES；行内「身份证复印件盖公章
 # 份数」input（widget17954195767570001）已删除。明细行序变为
 # 姓名 → 文件类型 → 份数 → 用印主体。
+# 2026-12-14 线上核实（文件类型选项扩充：两流程各 +2 共 5 个，控件 ID、
+# 行序与其余控件均未变，补签流程未变）：
+#   - 解除「用章文件类型」新增 解除劳务合同协议书 / 离职前工资明细；
+#   - 新签/续签「文件类型」新增 劳务合同 / 超龄用工合同。
+# 简写包含匹配受新选项影响：新签流程「合同」不再唯一命中劳动合同
+# （现同时命中 劳动合同/劳务合同/超龄用工合同 三个 → 报错），解除
+# 流程「协议书」同理不再唯一（经济补偿协议书/解除劳务合同协议书）。
 # ═══════════════════════════════════════════════════════════════════════
 
 import re as _re
@@ -675,11 +686,13 @@ SEAL_ENTITY_OPTION_VALUES: dict[str, str] = {
     "公主岭分公司": "mwrozq41-l2wrznbz6m-3",
 }
 
-# 各流程用印主体选项文本的后缀（kind → 后缀）。
+# 各流程用印主体选项文本的后缀（kind → 后缀）。2026-12-14 线上核实：
+# 新签/续签选项文本由「合同章」改为「合同章或公章」（允许两章，
+# 选项 value 与主体集未变；解除「公章」、补签「合同章」未变）。
 SEAL_KIND_OPTION_SUFFIXES: dict[str, str] = {
     "seal_reseal": "合同章",
     "seal_terminate_cert": "公章",
-    "seal_contract_batch": "合同章",
+    "seal_contract_batch": "合同章或公章",
 }
 
 
@@ -691,14 +704,16 @@ def seal_option_labels(suffix: str) -> list[str]:
 def resolve_seal_option_value(text: str, suffix: str = "公章") -> str:
     """把 Excel 中用印主体文本解析为 radioV2 选项 value。
 
-    三个流程的选项仅后缀不同（公章/合同章），value 与主体一一对应，
-    故解析只看主体名，后缀写法兼容（可省略如「彩虹公司」，写错后缀
-    如解除流程里写「合同章」也可）。无法识别时抛 ValueError 并列出
-    该流程的全部合法选项文本。
+    三个流程的选项 = 主体名 + 各自后缀（公章/合同章/合同章或公章），
+    value 与主体一一对应，故解析只看主体名，后缀写法兼容（可省略如
+    「彩虹公司」，写错后缀如解除流程里写「合同章」也可；新签/续签
+    写「合同章」「公章」「合同章或公章」均接受）。无法识别时抛
+    ValueError 并列出该流程的全部合法选项文本。
     """
     cleaned = _re.sub(r"\s+", "", str(text))
     core = cleaned
-    for known in ("合同章", "公章"):
+    # 长后缀在前，避免「合同章或公章」被「公章」截成「合同章或」。
+    for known in ("合同章或公章", "合同章", "公章"):
         if core.endswith(known):
             core = core[: -len(known)]
             break
@@ -719,16 +734,24 @@ def resolve_seal_option_value(text: str, suffix: str = "公章") -> str:
 SEAL_DOC_TYPE_LABEL = "用章文件类型"               # 解除流程列显示名
 SEAL_CONTRACT_DOC_TYPE_LABEL = "文件类型"          # 新签/续签流程列显示名
 
-# 解除流程：选项文本 → 选项 value（2026-12-02 线上核实）。
+# 解除流程：选项文本 → 选项 value（2026-12-02 线上核实 3 个；
+# 2026-12-14 线上核实新增 2 个共 5 个，顺序与线上一致）。首项为省略
+# 文件类型列时的默认值。
 SEAL_DOC_TYPE_OPTION_VALUES: dict[str, str] = {
     "解除（终止）劳动合同证明书": "mx5q14q4-aupwkufcczm-0",
     "解除劳动合同告知书": "mx5q7os2-z0ny621y9qf-1",
     "经济补偿协议书": "mx5q7os2-bfxlbuie7to-3",
+    "解除劳务合同协议书": "mx6umc2b-p2b90wo5r1i-1",
+    "离职前工资明细": "mxficlmk-pp3fbm592w-1",
 }
 
-# 新签/续签流程：选项文本 → 选项 value（2026-12-11 线上核实）。
+# 新签/续签流程：选项文本 → 选项 value（2026-12-11 线上核实 3 个；
+# 2026-12-14 线上核实新增 2 个共 5 个，顺序与线上一致）。首项为省略
+# 文件类型列时的默认值。
 SEAL_CONTRACT_DOC_TYPE_OPTION_VALUES: dict[str, str] = {
     "劳动合同": "mxio9cqj-w0yuv9sh31-0",
+    "劳务合同": "mxiqv22h-rp9e5k6c4n-1",
+    "超龄用工合同": "mxiqv22h-yvp2b415ty-3",
     "岗位清单": "mxio9jr6-5ph0uwaj3nh-1",
     "身份证复印件": "mxioah0y-lxnek767s5-1",
 }
@@ -751,6 +774,8 @@ SEAL_DOC_TYPE_SPECS_BY_KIND: dict[str, tuple[str, str, dict[str, str]]] = {
 _DOC_TYPE_SPLIT_RE = _re.compile(r"[、，,；;／/＋+|\s]+")
 
 # Excel 常见简写 → 规范选项文本（精确匹配优先，再做包含匹配兜底）。
+# 别名按 canonical 归属生效：canonical 不在当前流程选项集中时忽略
+# （如「超龄合同」仅对新签/续签流程生效、「劳务协议」仅对解除流程生效）。
 _DOC_TYPE_ALIASES: dict[str, str] = {
     "证明书": "解除（终止）劳动合同证明书",
     "解除（终止）劳动合同证明": "解除（终止）劳动合同证明书",
@@ -760,6 +785,9 @@ _DOC_TYPE_ALIASES: dict[str, str] = {
     "解除劳动合同告知": "解除劳动合同告知书",
     "经济补偿协议": "经济补偿协议书",
     "补偿协议": "经济补偿协议书",
+    "劳务协议": "解除劳务合同协议书",
+    "离职工资": "离职前工资明细",
+    "超龄合同": "超龄用工合同",
 }
 
 
@@ -770,15 +798,17 @@ def resolve_seal_doc_type_texts(
     """把 Excel 文件类型单元格解析为规范选项文本列表。
 
     单元格可含多个类型（以 、，,；;／/＋+ 或空白分隔），支持常见简写
-    （解除流程：证明书 / 告知书 / 经济补偿协议 等；新签/续签流程的
-    简写如 合同 / 身份证 由包含匹配兜底）。无法识别的写法抛 ValueError
-    并列出全部合法选项文本；重复写法自动去重（保持出现顺序）。
+    （别名表精确匹配 + 与规范文本唯一包含匹配兜底，如「证明书 /
+    告知书 / 经济补偿协议 / 劳务协议 / 离职工资」「身份证 / 岗位 /
+    超龄合同」）。含混写法（同时命中多个选项，如新签/续签流程「合同」
+    自 2026-12-14 起命中 3 个合同类选项）抛 ValueError 并列出全部
+    合法选项文本；重复写法自动去重（保持出现顺序）。
 
     Args:
         text: 单元格原文。
         option_values: 该流程的选项文本 → value 映射；缺省为解除流程
             的 ``SEAL_DOC_TYPE_OPTION_VALUES``（旧调用兼容）。简写别名
-            表仅对解除流程选项生效，传入其他流程的映射时自动忽略。
+            按 canonical 是否属于该映射生效（不属于则忽略该条别名）。
     """
     allowed_map = (
         SEAL_DOC_TYPE_OPTION_VALUES if option_values is None else option_values
@@ -808,7 +838,8 @@ def resolve_seal_doc_type_texts(
             canonical = None
         if canonical is None:
             # 兜底：与规范文本唯一包含匹配（如「（终止）劳动合同证明书」、
-            # 新签流程「合同」→「劳动合同」）。
+            # 新签流程「身份证」→「身份证复印件」）。命中多个（如新签
+            # 流程「合同」）时不唯一，按无法识别处理。
             hits = [
                 t for t in allowed_map
                 if token in t or t in token

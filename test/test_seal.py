@@ -83,7 +83,7 @@ RESEAL_TEMPLATE = TEMPLATES_DIR / "补签派遣员工合同用章申请模板.xl
 TERM_TEMPLATE = TEMPLATES_DIR / "解除（终止）劳动合同证明书用印申请模板.xlsx"
 BATCH_TEMPLATE = TEMPLATES_DIR / "新签／续签派遣员工合同批量用章用印申请模板.xlsx"
 
-FAKE_NAMES = {"李四", "王五", "赵六", "孙七", "周八", "张三"}
+FAKE_NAMES = {"李四", "王五", "赵六", "孙七", "周八", "吴九", "张三"}
 
 
 # ── Workbook builders ────────────────────────────────────────────────
@@ -150,7 +150,7 @@ def _make_term_xlsx(
 def _make_batch_xlsx(
     path: Path,
     *,
-    entity: str = "彩虹公司合同章",
+    entity: str = "彩虹公司合同章或公章",
     doc_types: list[str] | None = None,
     legacy: bool = False,
     id_copies: str = "1",
@@ -343,6 +343,17 @@ class TestParseSealTerminateCert:
         )
         assert sheet.warnings == []
 
+    def test_doc_types_new_options(self, tmp_path: Path):
+        """2026-12-14 新增选项：解除劳务合同协议书 / 离职前工资明细。"""
+        path = tmp_path / "new_options.xlsx"
+        _make_term_xlsx(path, doc_types=["劳务协议", "离职工资"])
+        sheet = parse_seal_terminate_cert_excel(path)
+        assert sheet.rows[0].doc_type_texts == (
+            "解除劳务合同协议书",
+            "离职前工资明细",
+        )
+        assert sheet.warnings == []
+
     def test_legacy_no_column_defaults_with_warning(self, tmp_path: Path):
         """旧表无「用章文件类型」列：默认证明书并提示警告。"""
         path = tmp_path / "legacy.xlsx"
@@ -382,7 +393,7 @@ class TestParseSealContractBatch:
         assert row.name == "王五"
         assert row.copies == 2
         assert row.doc_type_texts == ("劳动合同",)
-        assert row.option_text == "彩虹公司合同章"
+        assert row.option_text == "彩虹公司合同章或公章"
         assert row.option_value == SEAL_ENTITY_OPTION_VALUES["彩虹公司"]
         assert sheet.option_label == "用印主体"
         assert sheet.copies_label == "合同份数"
@@ -397,12 +408,25 @@ class TestParseSealContractBatch:
         assert sheet.rows[0].doc_type_texts == ("身份证复印件", "劳动合同")
         assert sheet.warnings == []
 
-    def test_doc_types_shorthand(self, tmp_path: Path):
-        """简写（合同 / 身份证）由包含匹配兜底。"""
-        path = tmp_path / "shorthand.xlsx"
-        _make_batch_xlsx(path, doc_types=["合同", "岗位清单"])
+    def test_doc_types_new_options(self, tmp_path: Path):
+        """2026-12-14 新增选项：劳务合同 / 超龄用工合同（含简写）。"""
+        path = tmp_path / "new_options.xlsx"
+        _make_batch_xlsx(path, doc_types=["劳务合同", "超龄合同"])
         sheet = parse_seal_contract_batch_excel(path)
-        assert sheet.rows[0].doc_type_texts == ("劳动合同", "岗位清单")
+        assert sheet.rows[0].doc_type_texts == ("劳务合同", "超龄用工合同")
+        assert sheet.warnings == []
+
+    def test_doc_types_shorthand(self, tmp_path: Path):
+        """简写（身份证 / 岗位）由包含匹配兜底；「合同」含新增劳务合同、
+        超龄用工合同后不再唯一命中，改为拒绝。"""
+        path = tmp_path / "shorthand.xlsx"
+        _make_batch_xlsx(path, doc_types=["身份证", "岗位清单"])
+        sheet = parse_seal_contract_batch_excel(path)
+        assert sheet.rows[0].doc_type_texts == ("身份证复印件", "岗位清单")
+        path2 = tmp_path / "ambiguous.xlsx"
+        _make_batch_xlsx(path2, doc_types=["合同"])
+        with pytest.raises(ValueError, match="文件类型无法识别"):
+            parse_seal_contract_batch_excel(path2)
 
     def test_missing_doc_type_column_defaults_with_warning(self, tmp_path: Path):
         """文件类型列省略 → 默认劳动合同并提示警告（2026-12-11 新模板）。"""
@@ -735,7 +759,7 @@ class TestManualSwitchClearsUploader:
 class TestResolveSealOptionValue:
     def test_all_flow_suffixes(self):
         """各流程选项文本（主体名+本流程后缀）均可解析。"""
-        for suffix in ("合同章", "公章"):
+        for suffix in ("合同章", "公章", "合同章或公章"):
             for entity, value in SEAL_ENTITY_OPTION_VALUES.items():
                 assert resolve_seal_option_value(f"{entity}{suffix}", suffix) == value
 
@@ -745,6 +769,15 @@ class TestResolveSealOptionValue:
         assert resolve_seal_option_value("彩虹公司", "合同章") == value
         assert resolve_seal_option_value("彩虹公司公章", "合同章") == value
         assert resolve_seal_option_value("彩虹公司合同章", "公章") == value
+
+    def test_double_suffix_2026_12_14(self):
+        """新签/续签流程选项文本「合同章或公章」（2026-12-14 线上改）
+        及其简写「合同章」「公章」均可解析。"""
+        value = SEAL_ENTITY_OPTION_VALUES["吉林分公司"]
+        assert resolve_seal_option_value("吉林分公司合同章或公章", "合同章或公章") == value
+        assert resolve_seal_option_value("吉林分公司合同章", "合同章或公章") == value
+        assert resolve_seal_option_value("吉林分公司公章", "合同章或公章") == value
+        assert resolve_seal_option_value("吉林分公司", "合同章或公章") == value
 
     def test_whitespace_tolerant(self):
         assert (
@@ -762,6 +795,9 @@ class TestResolveSealOptionValue:
         ]
         assert seal_option_labels("合同章") == [
             f"{entity}合同章" for entity in SEAL_ENTITY_OPTION_VALUES
+        ]
+        assert seal_option_labels("合同章或公章") == [
+            f"{entity}合同章或公章" for entity in SEAL_ENTITY_OPTION_VALUES
         ]
 
 
@@ -786,6 +822,16 @@ class TestResolveSealDocTypeTexts:
         assert resolve_seal_doc_type_texts("解除劳动合同证明书") == [
             "解除（终止）劳动合同证明书"
         ]
+
+    def test_new_options_2026_12_14(self):
+        """2026-12-14 新增：解除劳务合同协议书 / 离职前工资明细。"""
+        assert resolve_seal_doc_type_texts("劳务协议") == ["解除劳务合同协议书"]
+        assert resolve_seal_doc_type_texts("劳务合同") == ["解除劳务合同协议书"]
+        assert resolve_seal_doc_type_texts("离职工资") == ["离职前工资明细"]
+        assert resolve_seal_doc_type_texts("工资明细") == ["离职前工资明细"]
+        # 新增解除劳务合同协议书后「协议书」命中 2 个 → 拒绝
+        with pytest.raises(ValueError, match="用章文件类型无法识别"):
+            resolve_seal_doc_type_texts("协议书")
 
     def test_multi_value_separators(self):
         assert resolve_seal_doc_type_texts("证明书、告知书") == [
@@ -836,15 +882,25 @@ class TestResolveSealContractDocTypeTexts:
 
     def test_shorthand_fallback(self):
         # 简写无别名表，靠唯一包含匹配兜底
-        assert resolve_seal_doc_type_texts("合同", SEAL_CONTRACT_DOC_TYPE_OPTION_VALUES) == [
-            "劳动合同"
-        ]
         assert resolve_seal_doc_type_texts("身份证", SEAL_CONTRACT_DOC_TYPE_OPTION_VALUES) == [
             "身份证复印件"
         ]
         assert resolve_seal_doc_type_texts("岗位", SEAL_CONTRACT_DOC_TYPE_OPTION_VALUES) == [
             "岗位清单"
         ]
+        # 2026-12-14 新增选项：劳务合同 / 超龄用工合同
+        assert resolve_seal_doc_type_texts("劳务合同", SEAL_CONTRACT_DOC_TYPE_OPTION_VALUES) == [
+            "劳务合同"
+        ]
+        assert resolve_seal_doc_type_texts("超龄", SEAL_CONTRACT_DOC_TYPE_OPTION_VALUES) == [
+            "超龄用工合同"
+        ]
+
+    def test_shorthand_ambiguous_after_new_options(self):
+        # 「合同」自 2026-12-14 起同时命中 劳动合同/劳务合同/超龄用工合同
+        # 三个选项 → 无法唯一确定，拒绝
+        with pytest.raises(ValueError, match="文件类型无法识别"):
+            resolve_seal_doc_type_texts("合同", SEAL_CONTRACT_DOC_TYPE_OPTION_VALUES)
 
     def test_multi_value_and_dedup(self):
         assert resolve_seal_doc_type_texts(
@@ -950,6 +1006,18 @@ class TestBuildSealTerminateCert:
             SEAL_DOC_TYPE_OPTION_VALUES["解除（终止）劳动合同证明书"],
         ]
 
+    def test_new_options_value_2026_12_14(self, tmp_path: Path):
+        """2026-12-14 新增选项的选项 value 正确进表单。"""
+        path = tmp_path / "new_options.xlsx"
+        _make_term_xlsx(path, doc_types=["劳务合同", "工资明细"])
+        sheet = parse_seal_terminate_cert_excel(path)
+        widgets = build_seal_terminate_cert_form_widgets(sheet, file_code="FAKE")
+        value = widgets[1]["value"][0][1]["value"]
+        assert value == [
+            SEAL_DOC_TYPE_OPTION_VALUES["解除劳务合同协议书"],
+            SEAL_DOC_TYPE_OPTION_VALUES["离职前工资明细"],
+        ]
+
 
 class TestBuildSealContractBatch:
     def test_structure(self, batch_xlsx: Path):
@@ -968,6 +1036,18 @@ class TestBuildSealContractBatch:
         assert row[2]["value"] == 2
         assert row[3]["value"] == SEAL_ENTITY_OPTION_VALUES["彩虹公司"]
         json.dumps(widgets, ensure_ascii=False)
+
+    def test_new_options_value_2026_12_14(self, tmp_path: Path):
+        """2026-12-14 新增选项的选项 value 正确进表单。"""
+        path = tmp_path / "new_options.xlsx"
+        _make_batch_xlsx(path, doc_types=["劳务合同", "超龄用工合同"])
+        sheet = parse_seal_contract_batch_excel(path)
+        widgets = build_seal_contract_batch_form_widgets(sheet, file_code="FAKE")
+        value = widgets[1]["value"][0][1]["value"]
+        assert value == [
+            SEAL_CONTRACT_DOC_TYPE_OPTION_VALUES["劳务合同"],
+            SEAL_CONTRACT_DOC_TYPE_OPTION_VALUES["超龄用工合同"],
+        ]
 
     def test_multi_doc_types_value_order(self, tmp_path: Path):
         """多选按 Excel 出现顺序生成 value 列表。"""
@@ -1000,10 +1080,11 @@ class TestShippedSealTemplates:
 
     def test_term_template_parses_cleanly(self):
         sheet = parse_seal_terminate_cert_excel(TERM_TEMPLATE)
-        assert len(sheet.rows) == 4
-        assert sheet.total_copies == 16  # 4 行 × 默认 4 份
+        assert len(sheet.rows) == 5
+        assert sheet.total_copies == 20  # 5 行 × 默认 4 份
         assert all(r.copies == 4 for r in sheet.rows)
-        # 前 3 行仅证明书，第 4 行演示多选（告知书+经济补偿协议书）
+        # 前 3 行仅证明书，第 4 行演示多选（告知书+经济补偿协议书），
+        # 第 5 行演示 2026-12-14 新增选项（解除劳务合同协议书+离职前工资明细）
         assert all(
             "解除（终止）劳动合同证明书" in r.doc_type_texts for r in sheet.rows[:3]
         )
@@ -1011,19 +1092,26 @@ class TestShippedSealTemplates:
             "解除劳动合同告知书",
             "经济补偿协议书",
         )
+        assert sheet.rows[4].doc_type_texts == (
+            "解除劳务合同协议书",
+            "离职前工资明细",
+        )
         # 含非证明书文件类型 → 事由改用通用文案
-        assert sheet.reason == "解除（终止）劳动合同文件用印，共4人，文件份数合计16份"
+        assert sheet.reason == "解除（终止）劳动合同文件用印，共5人，文件份数合计20份"
         assert sheet.warnings == []
 
     def test_batch_template_parses_cleanly(self):
         sheet = parse_seal_contract_batch_excel(BATCH_TEMPLATE)
-        assert len(sheet.rows) == 5
-        assert sheet.total_copies == 20  # 5 行 × 默认 4 份
+        assert len(sheet.rows) == 6
+        assert sheet.total_copies == 24  # 6 行 × 默认 4 份
         assert all(r.copies == 4 for r in sheet.rows)
-        # 前 4 行仅劳动合同，第 5 行演示多选（劳动合同+身份证复印件）
+        # 前 4 行仅劳动合同，第 5 行演示多选（劳动合同+身份证复印件），
+        # 第 6 行演示 2026-12-14 新增选项（劳务合同+超龄用工合同）
         assert all(r.doc_type_texts == ("劳动合同",) for r in sheet.rows[:4])
         assert sheet.rows[4].doc_type_texts == ("劳动合同", "身份证复印件")
-        assert sheet.reason == "新签/续签派遣员工劳动合同批量用章用印，共5人，合同份数合计20份"
+        assert sheet.rows[5].doc_type_texts == ("劳务合同", "超龄用工合同")
+        # 含非劳动合同文件类型 → 事由改用通用文案（2026-12-14 起同解除流程）
+        assert sheet.reason == "新签/续签派遣员工合同文件批量用章用印，共6人，合同份数合计24份"
         assert sheet.warnings == []
 
     def test_templates_no_real_pii(self):
